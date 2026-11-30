@@ -116,7 +116,11 @@ def merge_and_prepare_data(class1_aggregated_path, class1_all_epitopes_path, cla
     mhc1_agg_df = pd.read_csv(class1_aggregated_path, sep='\t', na_values=["NA", "NaN", ""], keep_default_na=False, usecols=mhc1_agg_cols_available)
     mhc1_agg_df = add_missing_columns(mhc1_agg_df, mhc1_agg_cols_missing)
 
-    mhc1_allepi_cols_available, mhc1_allepi_cols_missing, mhc1_allepi_original_cols = get_column_info(class1_all_epitopes_path, mhc1_allepi_columns+predictor_columns)
+    mhc1_allepi_input_columns = mhc1_allepi_columns + predictor_columns
+    mhc1_allepi_cols_available, mhc1_allepi_cols_missing, mhc1_allepi_original_cols = get_column_info(class1_all_epitopes_path, mhc1_allepi_input_columns)
+    extra_columns = [col for col in mhc1_allepi_original_cols if col not in mhc1_allepi_input_columns]
+    if extra_columns:
+        print(f"Warning: Extra columns in {class1_all_epitopes_path} are not used for ML predictions: {', '.join(extra_columns)}")
     mhc1_allepi_df = pd.read_csv(class1_all_epitopes_path, sep='\t', na_values=["NA", "NaN", ""], keep_default_na=False, usecols=mhc1_allepi_cols_available)
     mhc1_allepi_df = add_missing_columns(mhc1_allepi_df, mhc1_allepi_cols_missing)
     
@@ -262,7 +266,7 @@ def _resolve_artifact_paths(model_artifacts_path=None):
 
 def clean_and_impute_data(merged_all, model_artifacts_path):
     """
-    Encode categories and missingness, then replace missing values with -1.
+    Encode categories and missingness, then fill supported missing values with -1.
     
     Args:
         merged_all (pd.DataFrame): Merged data from merge_and_prepare_data
@@ -311,6 +315,7 @@ def clean_and_impute_data(merged_all, model_artifacts_path):
             raise ValueError(f"Unknown boolean values in {column}.")
         X[column] = encoded
     X = X.apply(pd.to_numeric, errors="raise")
+    # All columns in these groups had -1 values in the model's merged_df_encoded.csv.
     groups = {
         "WT_missing": [c for c in X if "WT" in c.split() or re.fullmatch(r"(?:Corresponding|Median) Fold Change", c)],
         "MT_missing": [c for c in X if re.fullmatch(r"(?:NetMHC|SMM|SMMPMBEC) MT (?:IC50 Score|Percentile)", c)],
@@ -321,9 +326,19 @@ def clean_and_impute_data(merged_all, model_artifacts_path):
     affected = [c for group in groups.values() for c in group] + ["Pos"]
     if X[affected].le(-1).any().any():
         raise ValueError("Missingness encoding requires raw measurements greater than -1 or null.")
+    missing = X.isna()
     for indicator, columns in groups.items():
-        X[indicator] = X[columns].isna().any(axis=1).astype(int)
-    X = X[features].fillna(-1)
+        X[indicator] = missing[columns].any(axis=1).astype(int)
+    unsupported = [c for c in raw_features if c not in affected and missing[c].any()]
+    if (missing["Pos"] & X["WT_missing"].eq(0)).any():
+        unsupported.append("Pos")
+    if unsupported:
+        raise ValueError(
+            "Unable to make ML predictions because the following columns have missing values "
+            f"in cases not seen during model training: {', '.join(unsupported)}."
+        )
+    X[affected] = X[affected].fillna(-1)
+    X = X[features]
     if not np.isfinite(X.to_numpy(dtype=float)).all():
         raise ValueError("Predictors contain infinities.")
 

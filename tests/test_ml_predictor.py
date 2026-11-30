@@ -46,7 +46,7 @@ class MLPredictorTests(unittest.TestCase):
         self.assertEqual(encoders_path, "/test/path/label_encoders_numpy126.pkl")
 
     def test_missingness_indicators_and_sentinel(self):
-        """Flag WT/MT/RNA nulls before filling them, categories, and Pos with -1."""
+        """Flag WT/MT/RNA nulls and fill missing Pos only on a row with WT missingness."""
         model_path, encoders_path = _resolve_artifact_paths(self.model_artifacts_path)
         bundle = joblib.load(model_path)
         with open(encoders_path, "rb") as handle:
@@ -58,10 +58,9 @@ class MLPredictorTests(unittest.TestCase):
             data[column] = encoder.classes_[0]
         data["ID"] = ["wt", "mt", "rna", "other"]
         data["Evaluation"] = "Pending"
-        data.loc[0, "IC50 WT class1"] = np.nan
+        data.loc[0, ["IC50 WT class1", "Pos"]] = np.nan
         data.loc[1, "NetMHC MT IC50 Score"] = np.nan
         data.loc[2, "RNA VAF"] = np.nan
-        data.loc[3, ["Pos", "Biotype"]] = np.nan
         data[["Ref Match", "Prob match", "Gene of Interest"]] = False
 
         result = clean_and_impute_data(data, self.model_artifacts_path)
@@ -69,12 +68,16 @@ class MLPredictorTests(unittest.TestCase):
         self.assertEqual(result.columns.tolist(), ["ID", "Evaluation", *bundle["feature_order"]])
         self.assertEqual(result[indicators].values.tolist(),
                          [[1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 0]])
-        for row, column in [(0, "IC50 WT class1"), (1, "NetMHC MT IC50 Score"),
-                            (2, "RNA VAF"), (3, "Pos"), (3, "Biotype")]:
+        for row, column in [(0, "IC50 WT class1"), (0, "Pos"),
+                            (1, "NetMHC MT IC50 Score"), (2, "RNA VAF")]:
             self.assertEqual(result.loc[row, column], -1)
         self.assertFalse(result.isna().any().any())
         pd.testing.assert_series_equal(result["ID"], data["ID"])
         pd.testing.assert_series_equal(result["Evaluation"], data["Evaluation"])
+
+        data.loc[3, ["Pos", "Biotype"]] = np.nan
+        with self.assertRaisesRegex(ValueError, r"model training: Biotype, Pos\."):
+            clean_and_impute_data(data, self.model_artifacts_path)
 
     def test_accept_limit_preserves_scores_and_report_order(self):
         scores = [0.75] * 21 + [0.750001, 0.95, 0.85, 0.55, 0.45, 0.10]
@@ -495,7 +498,7 @@ class MLPredictorTests(unittest.TestCase):
             self.assertIn(sample_name, result)
 
     def test_missing_required_columns_error(self):
-        """Test that missing non-critical columns are handled gracefully in full pipeline."""
+        """Warn about unused columns and reject unsupported missing predictors."""
         with tempfile.TemporaryDirectory() as temp_dir:
             # Create temporary copies of input files
             mhc1_agg_file = os.path.join(self.test_data_path, "MHC_Class_I", "HCC1395_TUMOR_DNA.MHC_I.all_epitopes.aggregated.tsv")
@@ -516,24 +519,17 @@ class MLPredictorTests(unittest.TestCase):
             modified_mhc1_agg_file = os.path.join(temp_dir, "HCC1395_TUMOR_DNA.MHC_I.all_epitopes.aggregated.tsv")
             mhc1_agg_file_modified.to_csv(modified_mhc1_agg_file, sep='\t', index=False)
 
-            # Test that running ML predictions with missing non-critical columns works
-            # (it should handle gracefully and print warnings)
-            with tempfile.TemporaryDirectory() as output_dir:
-                result = run_ml_predictions(
-                    modified_mhc1_agg_file, modified_mhc1_all_file, mhc2_agg_file,
-                    self.model_artifacts_path, output_dir, 'HCC1395', 0.55, 0.30
-                )
-
-                # Verify that output file was created successfully
-                self.assertTrue(os.path.exists(result))
-
-                # Verify that file contains data
-                df = pd.read_csv(result, sep='\t')
-                self.assertGreater(df.shape[0], 0)
-
-                # Verify required columns exist
-                self.assertIn('Evaluation', df.columns)
-                self.assertIn('ML Prediction (score)', df.columns)
+            with patch('builtins.print') as printed:
+                with self.assertRaisesRegex(ValueError, r"model training: MHCflurry MT IC50 Score, Pos\."):
+                    run_ml_predictions(
+                        modified_mhc1_agg_file, modified_mhc1_all_file, mhc2_agg_file,
+                        self.model_artifacts_path, temp_dir, 'HCC1395', 0.55, 0.30
+                    )
+            messages = [call.args[0] for call in printed.call_args_list]
+            warning = next(message for message in messages if message.startswith("Warning: Extra columns"))
+            self.assertIn("BigMHC_EL MT Presentation Score", warning)
+            self.assertNotIn("NetMHCpan MT IC50 Score", warning)
+            self.assertTrue(any(message.startswith("Error in ML prediction pipeline:") for message in messages))
 
 
 if __name__ == '__main__':
