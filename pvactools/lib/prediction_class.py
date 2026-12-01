@@ -7,7 +7,7 @@ import requests
 import re
 import pandas as pd
 import time
-from subprocess import run, DEVNULL, STDOUT
+from subprocess import run, DEVNULL, STDOUT, CalledProcessError
 import tempfile
 from collections import defaultdict
 from Bio import SeqIO
@@ -46,8 +46,8 @@ class IEDB(metaclass=ABCMeta):
         lines = response_text.splitlines()
         remaining_lines = lines.copy()
         for line in lines:
-            if line.startswith(b"allele"):
-                return b"\n".join(remaining_lines)
+            if line.startswith("allele"):
+                return "\n".join(remaining_lines)
             else:
                 remaining_lines.pop(0)
 
@@ -77,12 +77,31 @@ class IEDB(metaclass=ABCMeta):
         if iedb_executable_path is not None:
             arguments = [sys.executable]
             arguments.extend(self.iedb_executable_params(iedb_executable_path, self.iedb_prediction_method, allele, input_file, epitope_length))
-            response_fh = tempfile.TemporaryFile(dir=tmp_dir)
-            response = run(arguments, stdout=response_fh, check=True)
-            response_fh.seek(0)
-            response_text = self.filter_response(response_fh.read())
-            response_fh.close()
-            return (response_text, 'wb')
+            try:
+                response = run(arguments, check=True, capture_output=True, text=True)
+            except CalledProcessError as e:
+                print("Command failed with exit code:", e.returncode)
+                print("STDERR:", e.stderr)
+                raise Exception("An error occurred while calling IEDB:\n{}".format(e.stderr))
+            response_text = self.filter_response(response.stdout)
+
+            retries = 0
+            while not response_text and retries < iedb_retries:
+                print("IEDB response is empty after filtering. Retrying.")
+                try:
+                    response = run(arguments, check=True, capture_output=True, text=True)
+                except CalledProcessError as e:
+                    print("Command failed with exit code:", e.returncode)
+                    print("STDERR:", e.stderr)
+                    raise Exception("An error occurred while calling IEDB:\n{}".format(e.stderr))
+                response_text = self.filter_response(response.stdout)
+                retries += 1
+                print("IEDB: Retry %s of %s" % (retries, iedb_retries))
+
+            if not response_text:
+                raise Exception(f"IEDB response is empty after filtering and retrying didn't work. Full stdout before filtering:\n{response.stdout}")
+
+            return (response_text, 'w')
         else:
             with open(input_file, 'r') as input_fh:
                 sequence_text = input_fh.read()
