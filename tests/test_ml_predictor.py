@@ -76,8 +76,116 @@ class MLPredictorTests(unittest.TestCase):
         pd.testing.assert_series_equal(result["Evaluation"], data["Evaluation"])
 
         data.loc[3, ["Pos", "Biotype"]] = np.nan
-        with self.assertRaisesRegex(ValueError, r"model training: Biotype, Pos\."):
-            clean_and_impute_data(data, self.model_artifacts_path)
+        result = clean_and_impute_data(data, self.model_artifacts_path)
+        self.assertEqual(result["ID"].tolist(), ["wt", "mt", "rna"])
+
+    def test_missingness_for_all_wt_and_mt_predictors(self):
+        """Any WT/MT predictor can be missing, including outside training patterns."""
+        model_path, encoders_path = _resolve_artifact_paths(self.model_artifacts_path)
+        bundle = joblib.load(model_path)
+        with open(encoders_path, "rb") as handle:
+            encoders = pickle.load(handle)
+        indicators = ["WT_missing", "MT_missing", "RNA_missing"]
+        raw_features = [c for c in bundle["feature_order"] if c not in indicators]
+        wt_columns = [c for c in raw_features if "WT" in c.split()]
+        wt_columns += ["Corresponding Fold Change", "Median Fold Change"]
+        mt_columns = [c for c in raw_features if "MT" in c.split()]
+        columns = wt_columns + mt_columns
+        data = pd.DataFrame(2.0, index=range(len(columns) + 2), columns=raw_features)
+        for column, encoder in encoders.items():
+            data[column] = encoder.classes_[0]
+        data[["Ref Match", "Prob match", "Gene of Interest"]] = False
+        data["ID"] = [str(i) for i in data.index]
+        data["Evaluation"] = "Pending"
+        for row, column in enumerate(columns):
+            data.loc[row, column] = np.nan
+        # Multiple missing scores in both groups, including normalized null strings.
+        both_row = len(columns)
+        data.loc[both_row, wt_columns + mt_columns] = " N/A "
+        original = data.copy(deep=True)
+
+        result = clean_and_impute_data(data, self.model_artifacts_path)
+
+        for row, column in enumerate(columns):
+            with self.subTest(column=column):
+                self.assertEqual(result.loc[row, column], -1)
+                self.assertEqual(result.loc[row, indicators].tolist(),
+                                 [int(column in wt_columns), int(column in mt_columns), 0])
+                observed = [c for c in columns if c != column]
+                self.assertTrue(result.loc[row, observed].eq(2.0).all())
+        self.assertEqual(result.loc[both_row, indicators].tolist(), [1, 1, 0])
+        self.assertTrue(result.loc[both_row, columns].eq(-1).all())
+        self.assertEqual(result.iloc[-1][indicators].tolist(), [0, 0, 0])
+        self.assertFalse(result[raw_features + indicators].isna().any().any())
+        pd.testing.assert_frame_equal(data, original)
+
+    def test_invalid_rows_do_not_block_valid_predictions(self):
+        model_path, encoders_path = _resolve_artifact_paths(self.model_artifacts_path)
+        bundle = joblib.load(model_path)
+        with open(encoders_path, "rb") as handle:
+            encoders = pickle.load(handle)
+        indicators = ["WT_missing", "MT_missing", "RNA_missing"]
+        raw_features = [c for c in bundle["feature_order"] if c not in indicators]
+        invalid_cells = [
+            ("RNA Expr", np.nan), ("Biotype", np.nan), ("Pos", np.nan),
+            ("Biotype", "unknown-category"), ("Ref Match", "unknown-boolean"),
+            ("RNA Expr", "not-a-number"), ("NetMHC MT IC50 Score", "not-a-number"),
+            ("RNA Expr", np.inf), ("RNA VAF", -1), ("IC50 WT class1", -2),
+        ]
+        data = pd.DataFrame(2.0, index=range(len(invalid_cells) + 2), columns=raw_features)
+        for column, encoder in encoders.items():
+            data[column] = encoder.classes_[0]
+        data[["Ref Match", "Prob match", "Gene of Interest"]] = False
+        data["ID"] = [str(i) for i in data.index]
+        data["Evaluation"] = "Pending"
+        for row, (column, value) in enumerate(invalid_cells):
+            data.loc[row, column] = value
+        data.loc[len(invalid_cells), "IC50 WT class1"] = np.nan
+
+        cleaned = clean_and_impute_data(data, self.model_artifacts_path)
+        self.assertEqual(cleaned.ID.tolist(), data.ID.iloc[-2:].tolist())
+        predicted = make_ml_predictions(cleaned, self.model_artifacts_path)
+        self.assertTrue(predicted.Accept_pred_prob.notna().all())
+        baseline = make_ml_predictions(
+            clean_and_impute_data(data.iloc[-2:], self.model_artifacts_path), self.model_artifacts_path)
+        pd.testing.assert_frame_equal(predicted, baseline, check_dtype=False)
+        with tempfile.TemporaryDirectory() as folder:
+            source = os.path.join(folder, "input.tsv")
+            data[["ID", "Evaluation"]].to_csv(source, sep='\t', index=False)
+            output = create_final_output(predicted, source, folder, "Test")
+            result = pd.read_csv(output, sep='\t', keep_default_na=False)
+            self.assertEqual(result.ID.astype(str).tolist(), data.ID.tolist())
+            self.assertTrue(result.iloc[:len(invalid_cells)]['ML Prediction (score)'].eq('').all())
+            self.assertTrue(result.iloc[:len(invalid_cells)].Evaluation.eq('Pending').all())
+            self.assertTrue(result.iloc[-2:]['ML Prediction (score)'].ne('').all())
+
+            # A sample with no valid rows still produces the complete report.
+            data["RNA Expr"] = np.nan
+            empty = clean_and_impute_data(data, self.model_artifacts_path)
+            self.assertTrue(empty.empty)
+            empty = make_ml_predictions(empty, self.model_artifacts_path)
+            output = create_final_output(empty, source, folder, "Empty")
+            result = pd.read_csv(output, sep='\t', keep_default_na=False)
+            self.assertEqual(len(result), len(data))
+            self.assertTrue(result['ML Prediction (score)'].eq('').all())
+
+    def test_model_failures_are_isolated_to_rows(self):
+        data = pd.DataFrame({"ID": ["good", "error", "nan", "inf"],
+                             "Evaluation": "Pending", "score": [0, 1, 2, 3]})
+        model = MagicMock()
+        def predict(frame):
+            if frame.score.eq(1).any():
+                raise ValueError("Cannot score this row")
+            probabilities = frame.score.map({0: 0.8, 2: np.nan, 3: np.inf}).to_numpy()
+            return np.column_stack([1 - probabilities, probabilities])
+        model.predict_proba.side_effect = predict
+        with patch('pvactools.lib.ml_predictor.joblib.load',
+                   return_value={"model": model, "feature_order": ["score"]}):
+            result = make_ml_predictions(data, self.model_artifacts_path)
+            self.assertEqual(result.loc[0, 'Accept_pred_prob'], 0.8)
+            self.assertEqual(result.loc[0, 'Evaluation_pred'], 'Accept')
+            self.assertTrue(result.loc[1:, 'Accept_pred_prob'].isna().all())
+            self.assertTrue(result.loc[1:, 'Evaluation_pred'].eq('Pending').all())
 
     def test_accept_limit_preserves_scores_and_report_order(self):
         scores = [0.75] * 21 + [0.750001, 0.95, 0.85, 0.55, 0.45, 0.10]
@@ -116,7 +224,7 @@ class MLPredictorTests(unittest.TestCase):
                     self.assertEqual(result.loc[25, 'ML Prediction (score)'], 'Review (0.45)')
                     self.assertEqual(result.loc[26, 'Evaluation'], 'Reject')
                     self.assertEqual(result.loc[27, 'Evaluation'], 'Pending')
-                    self.assertEqual(result.loc[27, 'ML Prediction (score)'], 'NA')
+                    self.assertEqual(result.loc[27, 'ML Prediction (score)'], '')
                     if reference is not None:
                         pd.testing.assert_frame_equal(result.drop(columns='Evaluation'), reference)
                     reference = result.drop(columns='Evaluation')
@@ -292,7 +400,7 @@ class MLPredictorTests(unittest.TestCase):
                 pending_scores = pending_rows['ML Prediction (score)'].dropna()
                 if len(pending_scores) > 0:
                     expected_formats = (
-                        pending_scores == "NA"
+                        pending_scores == ""
                     ) | (
                         pending_scores.str.startswith("Review (")
                     ) | (
@@ -497,8 +605,8 @@ class MLPredictorTests(unittest.TestCase):
 
             self.assertIn(sample_name, result)
 
-    def test_missing_required_columns_error(self):
-        """Warn about unused columns and reject unsupported missing predictors."""
+    def test_missing_required_columns_skips_rows(self):
+        """Warn about unused columns and leave unsupported rows unscored."""
         with tempfile.TemporaryDirectory() as temp_dir:
             # Create temporary copies of input files
             mhc1_agg_file = os.path.join(self.test_data_path, "MHC_Class_I", "HCC1395_TUMOR_DNA.MHC_I.all_epitopes.aggregated.tsv")
@@ -520,16 +628,19 @@ class MLPredictorTests(unittest.TestCase):
             mhc1_agg_file_modified.to_csv(modified_mhc1_agg_file, sep='\t', index=False)
 
             with patch('builtins.print') as printed:
-                with self.assertRaisesRegex(ValueError, r"model training: MHCflurry MT IC50 Score, Pos\."):
-                    run_ml_predictions(
-                        modified_mhc1_agg_file, modified_mhc1_all_file, mhc2_agg_file,
-                        self.model_artifacts_path, temp_dir, 'HCC1395', 0.55, 0.30
-                    )
+                output = run_ml_predictions(
+                    modified_mhc1_agg_file, modified_mhc1_all_file, mhc2_agg_file,
+                    self.model_artifacts_path, temp_dir, 'HCC1395', 0.55, 0.30
+                )
+            result = pd.read_csv(output, sep='\t', keep_default_na=False)
+            self.assertEqual(len(result), len(mhc1_agg_df))
+            self.assertTrue(result['ML Prediction (score)'].eq('').any())
+            self.assertTrue(result.loc[result['ML Prediction (score)'].eq(''), 'Evaluation'].eq('Pending').all())
             messages = [call.args[0] for call in printed.call_args_list]
             warning = next(message for message in messages if message.startswith("Warning: Extra columns"))
             self.assertIn("BigMHC_EL MT Presentation Score", warning)
             self.assertNotIn("NetMHCpan MT IC50 Score", warning)
-            self.assertTrue(any(message.startswith("Error in ML prediction pipeline:") for message in messages))
+            self.assertTrue(any(message.startswith("Skipping ML predictions for") for message in messages))
 
 
 if __name__ == '__main__':

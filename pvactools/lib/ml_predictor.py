@@ -170,9 +170,9 @@ def merge_and_prepare_data(class1_aggregated_path, class1_all_epitopes_path, cla
         # This is fine - they'll become NaN after extraction, then stay as NaN/NA through conversions
         # Convert to string, extract first integer pattern
         pos_extracted = merged_all["Pos"].astype(str).str.extract(r"^(\d+)")
-        # Convert to Int64 (nullable integer) - preserves NA/NaN from extraction
-        merged_all["Pos"] = pos_extracted[0].astype("Int64")
-        # Convert Pos to float64 (Int64 NA/NaN becomes float NaN, which will be imputed later)
+        # Preserve missing or unparseable positions for row validation.
+        merged_all["Pos"] = pd.to_numeric(pos_extracted[0], errors="coerce")
+        # Convert Pos to float64 for missingness encoding.
         merged_all['Pos'] = merged_all['Pos'].astype(float)
     else:
         # If already numeric, just ensure it's float64 (preserves NaN/NA as NaN)
@@ -203,7 +203,7 @@ def merge_and_prepare_data(class1_aggregated_path, class1_all_epitopes_path, cla
     # Handle NA values by converting them to False
     merged_all['Gene of Interest'] = merged_all['Gene of Interest'].fillna('False').map(
         {True: True, False: False, 'True': True, 'False': False}
-    ).astype(bool)
+    )
     
     # Replace NA in TSL with 6, change into int (updated to match merge_data_predict_ml.py)
     # Note: TSL column will exist (either from file or added with NA)
@@ -215,7 +215,7 @@ def merge_and_prepare_data(class1_aggregated_path, class1_all_epitopes_path, cla
             return 6
         try:
             return int(float(value))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             return 6
     
     merged_all["TSL"] = merged_all["TSL"].apply(convert_tsl_to_int).astype(int)
@@ -266,16 +266,17 @@ def _resolve_artifact_paths(model_artifacts_path=None):
 
 def clean_and_impute_data(merged_all, model_artifacts_path):
     """
-    Encode categories and missingness, then fill supported missing values with -1.
+    Encode categories and missingness, fill supported nulls with -1, and skip invalid rows.
     
     Args:
         merged_all (pd.DataFrame): Merged data from merge_and_prepare_data
         model_artifacts_path (str): Path to the model artifacts directory
         
     Returns:
-        pd.DataFrame: Encoded data ready for prediction
+        pd.DataFrame: Encoded rows ready for prediction; invalid rows are omitted
     """
     print("Loading ML model artifacts...")
+    merged_all = merged_all.reset_index(drop=True)
     
     # Load the model's feature order and saved label encoders.
     model_path, label_encoders_path = _resolve_artifact_paths(model_artifacts_path)
@@ -290,8 +291,9 @@ def clean_and_impute_data(merged_all, model_artifacts_path):
     if set(indicators).intersection(merged_all.columns):
         raise ValueError("Provide raw predictors, before missingness encoding.")
     raw_features = [c for c in features if c not in indicators]
-    X = merged_all[raw_features].copy().replace(
+    X = merged_all.reindex(columns=raw_features).copy().replace(
         r"(?i)^\s*(?:na|n/a|nan|null|none|<na>)?\s*$", np.nan, regex=True)
+    invalid = pd.Series(False, index=X.index)
 
     # Apply the training encoders, preserving missing cells until flags are set.
     if set(label_encoders) != set(bundle["category_maps"]):
@@ -300,53 +302,46 @@ def clean_and_impute_data(merged_all, model_artifacts_path):
         mapping = {value: i for i, value in enumerate(encoder.classes_)}
         if mapping != bundle["category_maps"][column]:
             raise ValueError(f"Label encoder mapping disagrees with the model for {column}.")
-        observed = X[column].notna()
+        observed = X[column].isin(encoder.classes_)
+        invalid |= X[column].notna() & ~observed
         values = X.loc[observed, column]
-        unknown = set(values) - set(encoder.classes_)
-        if unknown:
-            raise ValueError(f"Unknown categories in {column}: {sorted(map(str, unknown))}")
         encoded = pd.Series(np.nan, index=X.index)
         if observed.any():
             encoded.loc[observed] = encoder.transform(values)
         X[column] = encoded
     for column in ["Ref Match", "Prob match", "Gene of Interest"]:
         encoded = X[column].map({True: 1, False: 0, "True": 1, "False": 0, "true": 1, "false": 0})
-        if (X[column].notna() & encoded.isna()).any():
-            raise ValueError(f"Unknown boolean values in {column}.")
+        invalid |= X[column].notna() & encoded.isna()
         X[column] = encoded
-    X = X.apply(pd.to_numeric, errors="raise")
-    # All columns in these groups had -1 values in the model's merged_df_encoded.csv.
+    numeric = X.apply(pd.to_numeric, errors="coerce")
+    invalid |= (X.notna() & numeric.isna()).any(axis=1)
+    X = numeric
+    # Group all WT/MT model predictors by name, regardless of whether they were
+    # missing during training. Fold changes depend on WT predictions.
     groups = {
         "WT_missing": [c for c in X if "WT" in c.split() or re.fullmatch(r"(?:Corresponding|Median) Fold Change", c)],
-        "MT_missing": [c for c in X if re.fullmatch(r"(?:NetMHC|SMM|SMMPMBEC) MT (?:IC50 Score|Percentile)", c)],
+        "MT_missing": [c for c in X if "MT" in c.split()],
         "RNA_missing": [c for c in X if re.fullmatch(r"RNA (?:VAF|Depth)|Allele Expr", c)],
     }
-    if [len(group) for group in groups.values()] != [29, 6, 3]:
-        raise ValueError("Unexpected WT/MT/RNA feature groups in the model.")
     affected = [c for group in groups.values() for c in group] + ["Pos"]
-    if X[affected].le(-1).any().any():
-        raise ValueError("Missingness encoding requires raw measurements greater than -1 or null.")
+    invalid |= X[affected].le(-1).any(axis=1)
     missing = X.isna()
     for indicator, columns in groups.items():
         X[indicator] = missing[columns].any(axis=1).astype(int)
-    unsupported = [c for c in raw_features if c not in affected and missing[c].any()]
-    if (missing["Pos"] & X["WT_missing"].eq(0)).any():
-        unsupported.append("Pos")
-    if unsupported:
-        raise ValueError(
-            "Unable to make ML predictions because the following columns have missing values "
-            f"in cases not seen during model training: {', '.join(unsupported)}."
-        )
+    unsupported = [c for c in raw_features if c not in affected]
+    invalid |= missing[unsupported].any(axis=1)
+    invalid |= missing["Pos"] & X["WT_missing"].eq(0)
     X[affected] = X[affected].fillna(-1)
     X = X[features]
-    if not np.isfinite(X.to_numpy(dtype=float)).all():
-        raise ValueError("Predictors contain infinities.")
+    invalid |= ~np.isfinite(X.to_numpy(dtype=float)).all(axis=1)
+    if invalid.any():
+        print(f"Skipping ML predictions for {invalid.sum()} row(s) with invalid or unsupported missing predictors; ML Prediction (score) will be blank.")
 
     post_imputed_data = pd.concat([
         merged_all[["ID", "Evaluation"]].reset_index(drop=True), X.reset_index(drop=True)
     ], axis=1)
     
-    return post_imputed_data
+    return post_imputed_data.loc[~invalid].reset_index(drop=True)
 
 def make_ml_predictions(post_imputed_data, model_artifacts_path, ml_threshold_accept=0.55, ml_threshold_reject=0.30):
     """
@@ -372,8 +367,22 @@ def make_ml_predictions(post_imputed_data, model_artifacts_path, ml_threshold_ac
     # If 'ID' or 'Evaluation' are in post_imputed_data, drop them for prediction
     predict_cols = bundle["feature_order"]
 
-    # Make prediction with rf_model
-    rf_pred = rf_model.predict_proba(post_imputed_data[predict_cols])[:, 1]
+    # Predict in batches, splitting failures to isolate rows the model cannot score.
+    rf_pred = np.full(len(post_imputed_data), np.nan)
+    def predict_rows(start, stop):
+        if start == stop:
+            return
+        try:
+            scores = rf_model.predict_proba(post_imputed_data.iloc[start:stop][predict_cols])[:, 1]
+            rf_pred[start:stop] = np.where(np.isfinite(scores), scores, np.nan)
+        except Exception:
+            if stop - start > 1:
+                middle = (start + stop) // 2
+                predict_rows(start, middle)
+                predict_rows(middle, stop)
+    predict_rows(0, len(post_imputed_data))
+    if np.isnan(rf_pred).any():
+        print(f"Unable to score {np.isnan(rf_pred).sum()} row(s) with the ML model; ML Prediction (score) will be blank.")
 
     # Add predictions to DataFrame
     post_imputed_data['Accept_pred_prob'] = rf_pred
@@ -430,10 +439,9 @@ def create_final_output(post_imputed_data, original_agg_file_path, output_dir, s
     merged_df['Evaluation'] = merged_df['Evaluation'].fillna('Pending')
 
     # Conditionally set ML Prediction (score) based on Evaluation_pred
-    # NOTE: sometimes the ML model will not be able to make a prediction due to missing data, in this case, the Evaluation_pred will be "Pending"
-    # This may be due to the class 1 and class 2 files not having the same number of rows.
+    # Skipped, unmatched, or unscorable rows have a blank ML score and Pending evaluation.
     merged_df['ML Prediction (score)'] = merged_df.apply(
-        lambda row: "NA" if (pd.isna(row['Evaluation']) or row['Evaluation'] == "Pending" or pd.isna(row['Accept_pred_prob']))
+        lambda row: "" if (pd.isna(row['Evaluation']) or row['Evaluation'] == "Pending" or pd.isna(row['Accept_pred_prob']))
         else str(row['Evaluation']) + " (" + str(round(row['Accept_pred_prob'], 2)) + ")", 
         axis=1
     )
