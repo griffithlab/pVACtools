@@ -37,13 +37,7 @@ def main(args_input = sys.argv[1:]):
     prediction_class = getattr(sys.modules[__name__], args.method)
     prediction_class_object = prediction_class()
 
-    try:
-        (response_text, output_mode) = prediction_class_object.predict(args.input_file, args.allele, args.epitope_length, args.iedb_executable_path, args.iedb_retries, tmp_dir=args.tmp_dir, log_dir=args.log_dir)
-    except Exception as err:
-        if str(err) == 'len(peptide_list) != len(scores)':
-            (response_text, output_mode) = prediction_class_object.predict(args.input_file, args.allele, args.epitope_length, args.iedb_executable_path, args.iedb_retries, tmp_dir=args.tmp_dir, log_dir=args.log_dir)
-        else:
-            raise err
+    (response_text, output_mode) = prediction_class_object.predict(args.input_file, args.allele, args.epitope_length, args.iedb_executable_path, args.iedb_retries, tmp_dir=args.tmp_dir, log_dir=args.log_dir)
 
     tmp_output_file = args.output_file + '.tmp'
     if output_mode == 'pandas':
