@@ -389,9 +389,9 @@ def make_ml_predictions(post_imputed_data, model_artifacts_path, ml_threshold_ac
     post_imputed_data['Evaluation_pred'] = np.where(
         post_imputed_data['Accept_pred_prob'].isna(), "Pending", # Set to "Pending" if the ML model is unable to make a prediction due to missing data
         np.where(
-            post_imputed_data['Accept_pred_prob'] >= ml_threshold_accept, "Accept",
+            post_imputed_data['Accept_pred_prob'] > ml_threshold_accept, "Accept",
             np.where(
-                post_imputed_data['Accept_pred_prob'] > ml_threshold_reject, "Review", "Reject" # keep "Review" as "Review", change to Pending in a later step
+                post_imputed_data['Accept_pred_prob'] >= ml_threshold_reject, "Review", "Reject" # keep "Review" as "Review", change to Pending in a later step
             )
         )
     )
