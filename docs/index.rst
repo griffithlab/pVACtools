@@ -59,15 +59,13 @@ Contents
    mailing_list
 
 
-Version 7.1.6
+Version 7.1.7
 -------------
 
 This is a bugfix release. It fixes the following problem(s):
 
-* Fix bug in pVACvector input fasta generator trying to use original_position without casting to int first. by @susannasiebert in https://github.com/griffithlab/pVACtools/pull/1475
-* Fix MHCflurryEL-only runs reporting MHCflurry binding scores instead of EL scores. by @jberg5 in https://github.com/griffithlab/pVACtools/pull/1481
-* Fix missing argument in ``_with_flanking_sequence`` helper functions. by @susannasiebert in https://github.com/griffithlab/pVACtools/pull/1476
-* Add new and renamed columns to pVACcompare supported column lists. by @susannasiebert in https://github.com/griffithlab/pVACtools/pull/1478
+* Retry IEDB calls if response text if empty after filtering and fail more gracefully if that doesn't work. by @susannasiebert in https://github.com/griffithlab/pVACtools/pull/1487
+* Fix output headers for versioned NetMHCIIpanEL method. by @salvoc81 in https://github.com/griffithlab/pVACtools/pull/1485
 
 New in Version 7
 ----------------
