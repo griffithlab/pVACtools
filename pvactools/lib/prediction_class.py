@@ -7,7 +7,7 @@ import requests
 import re
 import pandas as pd
 import time
-from subprocess import run, DEVNULL, STDOUT
+from subprocess import run, CalledProcessError
 import tempfile
 from collections import defaultdict
 from Bio import SeqIO
@@ -46,8 +46,8 @@ class IEDB(metaclass=ABCMeta):
         lines = response_text.splitlines()
         remaining_lines = lines.copy()
         for line in lines:
-            if line.startswith(b"allele"):
-                return b"\n".join(remaining_lines)
+            if line.startswith("allele"):
+                return "\n".join(remaining_lines)
             else:
                 remaining_lines.pop(0)
 
@@ -77,12 +77,31 @@ class IEDB(metaclass=ABCMeta):
         if iedb_executable_path is not None:
             arguments = [sys.executable]
             arguments.extend(self.iedb_executable_params(iedb_executable_path, self.iedb_prediction_method, allele, input_file, epitope_length))
-            response_fh = tempfile.TemporaryFile(dir=tmp_dir)
-            response = run(arguments, stdout=response_fh, check=True)
-            response_fh.seek(0)
-            response_text = self.filter_response(response_fh.read())
-            response_fh.close()
-            return (response_text, 'wb')
+            try:
+                response = run(arguments, check=True, capture_output=True, text=True)
+            except CalledProcessError as e:
+                print("Command failed with exit code:", e.returncode)
+                print("STDERR:", e.stderr)
+                raise Exception(f"An error occurred while calling IEDB:\n{e.stderr}")
+            response_text = self.filter_response(response.stdout)
+
+            retries = 0
+            while not response_text and retries < iedb_retries:
+                print("IEDB response is empty after filtering. Retrying.")
+                try:
+                    response = run(arguments, check=True, capture_output=True, text=True)
+                except CalledProcessError as e:
+                    print("Command failed with exit code:", e.returncode)
+                    print("STDERR:", e.stderr)
+                    raise Exception(f"An error occurred while calling IEDB:\n{e.stderr}")
+                response_text = self.filter_response(response.stdout)
+                retries += 1
+                print("IEDB: Retry %s of %s" % (retries, iedb_retries))
+
+            if not response_text:
+                raise Exception(f"IEDB response is empty after filtering and retrying didn't work. Full stdout before filtering:\n{response.stdout}")
+
+            return (response_text, 'w')
         else:
             with open(input_file, 'r') as input_fh:
                 sequence_text = input_fh.read()
@@ -156,17 +175,12 @@ class MHCnuggets(metaclass=ABCMeta):
         arguments = ["python", script, input_file, allele, str(epitope_length), class_type, tmp_output_file.name]
         if tmp_dir:
             arguments.extend(['--tmp-dir', tmp_dir])
-        stderr_fh = tempfile.NamedTemporaryFile('w', dir=tmp_dir, delete=False)
         try:
-            response = run(arguments, check=True, stdout=DEVNULL, stderr=stderr_fh)
-        except:
-            stderr_fh.close()
-            with open(stderr_fh.name, 'r') as fh:
-                err = fh.read()
-            os.unlink(stderr_fh.name)
-            raise Exception("An error occurred while calling MHCnuggets:\n{}".format(err))
-        stderr_fh.close()
-        os.unlink(stderr_fh.name)
+            response = run(arguments, check=True, capture_output=True, text=True)
+        except CalledProcessError as e:
+            print("Command failed with exit code:", e.returncode)
+            print("STDERR:", e.stderr)
+            raise Exception(f"An error occurred while calling MHCnuggets:\n{e.stderr}")
         tmp_output_file.close()
         df = pd.read_csv(tmp_output_file.name)
         os.unlink(tmp_output_file.name)
@@ -390,17 +404,12 @@ class DeepImmuno(MHCI):
                 tmp_input_file.write("{},{}\n".format(epitope, allele.replace(':', '')))
             tmp_input_file.close()
             arguments = ['deepimmuno-cnn', '--mode', 'multiple', '--intdir', tmp_input_file.name, '--outdir', output_dir.name]
-            stderr_fh = tempfile.NamedTemporaryFile('w', dir=tmp_dir, delete=False)
             try:
-                response = run(arguments, check=True, stdout=DEVNULL, stderr=stderr_fh)
-            except:
-                stderr_fh.close()
-                with open(stderr_fh.name, 'r') as fh:
-                    err = fh.read()
-                os.unlink(stderr_fh.name)
-                raise Exception("An error occurred while calling DeepImmuno:\n{}".format(err))
-            stderr_fh.close()
-            os.unlink(stderr_fh.name)
+                response = run(arguments, check=True, capture_output=True, text=True)
+            except CalledProcessError as e:
+                print("Command failed with exit code:", e.returncode)
+                print("STDERR:", e.stderr)
+                raise Exception(f"An error occurred while calling DeepImmuno:\n{e.stderr}")
             os.unlink(tmp_input_file.name)
             tmp_output_file_name = os.path.join(output_dir.name, "deepimmuno-cnn-result.txt")
             df = pd.read_csv(tmp_output_file_name, sep="\t")
@@ -449,17 +458,12 @@ class BigMHC(metaclass=ABCMeta):
             tmp_input_file.close()
             tmp_output_file = tempfile.NamedTemporaryFile('r', dir=tmp_dir, delete=False)
             arguments = ['bigmhc_predict', '-a', allele, '-i', tmp_input_file.name, '-p', '0', '-c', '0', '-o', tmp_output_file.name, '-m', bigmhc_type, '-d', 'cpu']
-            stderr_fh = tempfile.NamedTemporaryFile('w', dir=tmp_dir, delete=False)
             try:
-                response = run(arguments, check=True, stdout=DEVNULL, stderr=stderr_fh)
-            except:
-                stderr_fh.close()
-                with open(stderr_fh.name, 'r') as fh:
-                    err = fh.read()
-                os.unlink(stderr_fh.name)
-                raise Exception("An error occurred while calling BigMHC:\n{}".format(err))
-            stderr_fh.close()
-            os.unlink(stderr_fh.name)
+                response = run(arguments, check=True, capture_output=True, text=True)
+            except CalledProcessError as e:
+                print("Command failed with exit code:", e.returncode)
+                print("STDERR:", e.stderr)
+                raise Exception(f"An error occurred while calling BigMHC:\n{e.stderr}")
             os.unlink(tmp_input_file.name)
             tmp_output_file.close()
             df = pd.read_csv(tmp_output_file.name)
@@ -515,17 +519,12 @@ class MHCflurry(MHCI):
             tmp_output_file = tempfile.NamedTemporaryFile('r', dir=tmp_dir, delete=False)
             arguments = ["mhcflurry-predict", "--alleles", allele, "--out", tmp_output_file.name, "--peptides"]
             arguments.extend(all_epitopes)
-            stderr_fh = tempfile.NamedTemporaryFile('w', dir=tmp_dir, delete=False)
             try:
-                response = run(arguments, check=True, stdout=DEVNULL, stderr=stderr_fh)
-            except:
-                stderr_fh.close()
-                with open(stderr_fh.name, 'r') as fh:
-                    err = fh.read()
-                os.unlink(stderr_fh.name)
-                raise Exception("An error occurred while calling MHCflurry:\n{}".format(err))
-            stderr_fh.close()
-            os.unlink(stderr_fh.name)
+                response = run(arguments, check=True, capture_output=True, text=True)
+            except CalledProcessError as e:
+                print("Command failed with exit code:", e.returncode)
+                print("STDERR:", e.stderr)
+                raise Exception(f"An error occurred while calling MHCflurry:\n{e.stderr}")
             tmp_output_file.close()
             df = pd.read_csv(tmp_output_file.name)
             os.unlink(tmp_output_file.name)
@@ -580,17 +579,12 @@ class MixMHCpred(MHCI):
             tmp_input_file.close()
             tmp_output_file = tempfile.NamedTemporaryFile('r', dir=tmp_dir, delete=False)
             arguments = ["MixMHCpred", "-i", tmp_input_file.name, "-o", tmp_output_file.name, "-a", allele]
-            stderr_fh = tempfile.NamedTemporaryFile('w', dir=tmp_dir, delete=False)
             try:
-                response = run(arguments, check=True, stdout=DEVNULL, stderr=stderr_fh)
-            except:
-                stderr_fh.close()
-                with open(stderr_fh.name, 'r') as fh:
-                    err = fh.read()
-                os.unlink(stderr_fh.name)
-                raise Exception("An error occurred while calling MixMHCpred:\n{}".format(err))
-            stderr_fh.close()
-            os.unlink(stderr_fh.name)
+                response = run(arguments, check=True, capture_output=True, text=True)
+            except CalledProcessError as e:
+                print("Command failed with exit code:", e.returncode)
+                print("STDERR:", e.stderr)
+                raise Exception(f"An error occurred while calling MixMHCpred:\n{e.stderr}")
             tmp_output_file.close()
             df = pd.read_csv(tmp_output_file.name, sep="\t", skiprows=11)
             os.unlink(tmp_output_file.name)
@@ -646,17 +640,12 @@ class PRIME(MHCI):
             else:
                 prime_allele = allele
             arguments = ["PRIME", "-i", tmp_input_file.name, "-o", tmp_output_file.name, "-a", prime_allele, "-mix", "MixMHCpred"]
-            stderr_fh = tempfile.NamedTemporaryFile('w', dir=tmp_dir, delete=False)
             try:
-                response = run(arguments, check=True, stdout=DEVNULL, stderr=stderr_fh)
-            except:
-                stderr_fh.close()
-                with open(stderr_fh.name, 'r') as fh:
-                    err = fh.read()
-                os.unlink(stderr_fh.name)
-                raise Exception("An error occurred while calling PRIME:\n{}".format(err))
-            stderr_fh.close()
-            os.unlink(stderr_fh.name)
+                response = run(arguments, check=True, capture_output=True, text=True)
+            except CalledProcessError as e:
+                print("Command failed with exit code:", e.returncode)
+                print("STDERR:", e.stderr)
+                raise Exception(f"An error occurred while calling PRIME:\n{e.stderr}")
             tmp_output_file.close()
             df = pd.read_csv(tmp_output_file.name, sep="\t", skiprows=11)
             os.unlink(tmp_output_file.name)
@@ -710,17 +699,12 @@ class TLBind(MHCI):
             tmp_input_file.close()
             tmp_output_file = tempfile.NamedTemporaryFile('r', dir=tmp_dir, delete=False)
             arguments = ["TLBind.py", tmp_input_file.name, "--out", tmp_output_file.name]
-            stderr_fh = tempfile.NamedTemporaryFile('w', dir=tmp_dir, delete=False)
             try:
-                response = run(arguments, check=True, stdout=DEVNULL, stderr=stderr_fh)
-            except:
-                stderr_fh.close()
-                with open(stderr_fh.name, 'r') as fh:
-                    err = fh.read()
-                os.unlink(stderr_fh.name)
-                raise Exception("An error occurred while calling TLBind:\n{}".format(err))
-            stderr_fh.close()
-            os.unlink(stderr_fh.name)
+                response = run(arguments, check=True, capture_output=True, text=True)
+            except CalledProcessError as e:
+                print("Command failed with exit code:", e.returncode)
+                print("STDERR:", e.stderr)
+                raise Exception(f"An error occurred while calling TLBind:\n{e.stderr}")
             tmp_output_file.close()
             df = pd.read_csv(tmp_output_file.name, sep=",")
             os.unlink(tmp_output_file.name)
@@ -769,17 +753,12 @@ class TLImm(MHCI):
             tmp_input_file.close()
             tmp_output_file = tempfile.NamedTemporaryFile('r', dir=tmp_dir, delete=False)
             arguments = ["TLImm.py", tmp_input_file.name, "--out", tmp_output_file.name]
-            stderr_fh = tempfile.NamedTemporaryFile('w', dir=tmp_dir, delete=False)
             try:
-                response = run(arguments, check=True, stdout=DEVNULL, stderr=stderr_fh)
-            except:
-                stderr_fh.close()
-                with open(stderr_fh.name, 'r') as fh:
-                    err = fh.read()
-                os.unlink(stderr_fh.name)
-                raise Exception("An error occurred while calling TLImm:\n{}".format(err))
-            stderr_fh.close()
-            os.unlink(stderr_fh.name)
+                response = run(arguments, check=True, capture_output=True, text=True)
+            except CalledProcessError as e:
+                print("Command failed with exit code:", e.returncode)
+                print("STDERR:", e.stderr)
+                raise Exception(f"An error occurred while calling TLImm:\n{e.stderr}")
             tmp_output_file.close()
             df = pd.read_csv(tmp_output_file.name, sep=",")
             os.unlink(tmp_output_file.name)
@@ -1030,20 +1009,12 @@ class ImmuScope_IM(MHCII):
             '--seq-num-col', 'seq_num',
             '--start-col', 'start',
         ]
-        stderr_fh = tempfile.NamedTemporaryFile('w', dir=tmp_dir, delete=False)
         try:
-            run(arguments, check=True, stdout=DEVNULL, stderr=stderr_fh)
-        except:
-            stderr_fh.close()
-            with open(stderr_fh.name, 'r') as fh:
-                err = fh.read()
-            os.unlink(stderr_fh.name)
-            os.unlink(tmp_input_file.name)
-            if os.path.exists(tmp_output_file.name):
-                os.unlink(tmp_output_file.name)
-            raise Exception("An error occurred while calling ImmuScope:\n{}".format(err))
-        stderr_fh.close()
-        os.unlink(stderr_fh.name)
+            response = run(arguments, check=True, capture_output=True, text=True)
+        except CalledProcessError as e:
+            print("Command failed with exit code:", e.returncode)
+            print("STDERR:", e.stderr)
+            raise Exception(f"An error occurred while calling ImmuScope:\n{e.stderr}")
         os.unlink(tmp_input_file.name)
 
         df = pd.read_csv(tmp_output_file.name, sep='\t')
@@ -1158,17 +1129,12 @@ class MixMHC2pred(MHCII):
             else:
                 arguments = ["MixMHC2pred_unix"]
             arguments.extend(["-i", tmp_input_file.name, "-o", tmp_output_file.name, "-a", mixmhc2pred_allele, "--no_context", "--extra_out"])
-            stderr_fh = tempfile.NamedTemporaryFile('w', dir=tmp_dir, delete=False)
             try:
-                response = run(arguments, check=True, stdout=DEVNULL, stderr=stderr_fh)
-            except:
-                stderr_fh.close()
-                with open(stderr_fh.name, 'r') as fh:
-                    err = fh.read()
-                os.unlink(stderr_fh.name)
-                raise Exception("An error occurred while calling MixMHC2pred:\n{}".format(err))
-            stderr_fh.close()
-            os.unlink(stderr_fh.name)
+                response = run(arguments, check=True, capture_output=True, text=True)
+            except CalledProcessError as e:
+                print("Command failed with exit code:", e.returncode)
+                print("STDERR:", e.stderr)
+                raise Exception(f"An error occurred while calling MixMHC2pred:\n{e.stderr}")
             tmp_output_file.close()
             df = pd.read_csv(tmp_output_file.name, sep="\t", skiprows=19)
             os.unlink(tmp_output_file.name)
