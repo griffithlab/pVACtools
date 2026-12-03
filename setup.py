@@ -13,7 +13,7 @@ def readme():
 
 setup(
     name="pvactools",
-    version="7.1.6",
+    version="7.1.7",
     entry_points={
         "console_scripts":[
             "pvactools = pvactools.tools.main:main",
