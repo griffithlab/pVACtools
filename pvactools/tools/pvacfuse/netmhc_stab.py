@@ -9,7 +9,7 @@ def main(args_input = sys.argv[1:]):
     parser = define_parser()
     args = parser.parse_args(args_input)
 
-    NetMHCStab(args.input_file, args.output_file, file_type='pVACfuse', top_score_metric=args.top_score_metric, top_score_metric2=args.top_score_metric2).execute()
+    NetMHCStab(args.input_file, args.output_file, file_type='pVACfuse', top_score_metric=args.top_score_metric, top_score_metric2=args.top_score_metric2, netmhcstabpan_path=args.netmhcstabpan_path).execute()
 
 if __name__ == "__main__":
     main()
