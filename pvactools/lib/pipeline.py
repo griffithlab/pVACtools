@@ -504,6 +504,7 @@ class Pipeline(metaclass=ABCMeta):
             post_processing_params['run_netmhc_stab'] = True
         else:
             post_processing_params['run_netmhc_stab'] = False
+        post_processing_params['netmhc_stab_path'] = getattr(self, 'netmhc_stab_path', None)
         PostProcessor(**post_processing_params).execute()
 
         if self.keep_tmp_files is False:
@@ -783,6 +784,7 @@ class PvacbindPipeline(Pipeline):
             post_processing_params['run_netmhc_stab'] = True
         else:
             post_processing_params['run_netmhc_stab'] = False
+        post_processing_params['netmhc_stab_path'] = getattr(self, 'netmhc_stab_path', None)
         PostProcessor(**post_processing_params).execute()
 
         if self.keep_tmp_files is False:

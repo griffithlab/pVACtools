@@ -36,6 +36,7 @@ def create_net_class_report(files, all_epitopes_output_file, filtered_report_fil
     else:
         post_processing_params['run_net_chop'] = False
     post_processing_params['run_netmhc_stab'] = True if run_params['netmhc_stab'] else False
+    post_processing_params['netmhc_stab_path'] = run_params.get('netmhc_stab_path')
     if run_params['run_reference_proteome_similarity']:
         post_processing_params['fasta'] = run_params['fasta']
     post_processing_params['species'] = run_params['species']
@@ -195,7 +196,8 @@ def main(args_input = sys.argv[1:]):
             'prediction_algorithms': class_i_prediction_algorithms,
             'alleles': class_i_alleles,
             'epitope_lengths': args.class_i_epitope_length,
-            'netmhc_stab': args.netmhc_stab,
+            'netmhc_stab': args.netmhc_stab or args.netmhcstabpan_path is not None,
+            'netmhc_stab_path': args.netmhcstabpan_path,
             'use_normalized_percentiles': args.use_normalized_percentiles,
             'reference_scores_path': args.reference_scores_path
         },
@@ -216,6 +218,7 @@ def main(args_input = sys.argv[1:]):
         epitope_lengths = params['epitope_lengths']
         iedb_executable = params['iedb_executable']
         netmhc_stab = params['netmhc_stab']
+        netmhc_stab_path = params.get('netmhc_stab_path')
         use_normalized_percentiles = params['use_normalized_percentiles']
         reference_scores_path = params['reference_scores_path']
 
@@ -231,6 +234,7 @@ def main(args_input = sys.argv[1:]):
             run_arguments['iedb_executable']       = iedb_executable
             run_arguments['prediction_algorithms'] = prediction_algorithms
             run_arguments['netmhc_stab']           = netmhc_stab
+            run_arguments['netmhc_stab_path']      = netmhc_stab_path
             run_arguments['use_normalized_percentiles'] = use_normalized_percentiles
             run_arguments['reference_scores_path'] = reference_scores_path
 

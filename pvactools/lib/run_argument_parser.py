@@ -175,6 +175,12 @@ class RunArgumentParser(metaclass=ABCMeta):
             help="Run NetMHCStabPan after all filtering and add stability predictions to predicted epitopes."
         )
         self.parser.add_argument(
+            '--netmhcstabpan-path',
+            default=None,
+            help="Path to a local NetMHCstabpan 1.0 installation (the directory containing the netMHCstabpan script). "
+                 "Implies --netmhc-stab and computes stability predictions locally instead of via the DTU web service."
+        )
+        self.parser.add_argument(
             '--net-chop-threshold', type=float,
             default=0.5,
             help="NetChop prediction threshold (increasing the threshold results in better specificity, but worse sensitivity).",
