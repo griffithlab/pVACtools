@@ -12,6 +12,7 @@ def main(input_file1, input_file2, columns_to_compare, output_path, class_type):
     comparer = CompareUnaggregatedTSV(input_file1, input_file2, columns_to_compare)
     add_line_numbers(comparer.df1, comparer.df2)
     check_column_formatting(comparer.df1, comparer.df2)
+    comparer.columns_to_compare = rename_columns_to_compare(comparer.columns_to_compare)
     updated_id_columns = check_id_columns(
         comparer.df1, comparer.df2, comparer.original_id_columns
     )
