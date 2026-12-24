@@ -138,3 +138,73 @@ class TestRunCompareUnaggregatedTSV(unittest.TestCase):
         expected_output.pop("input_file2", None)
 
         self.assertEqual(output_json_data, expected_output)
+
+    def test_renamed_columns(self):
+        renamed_columns = {
+            "NetMHCpanEL WT Score": "NetMHCpanEL WT Presentation Score",
+            "NetMHCpanEL MT Score": "NetMHCpanEL MT Presentation Score",
+        }
+
+        with open(self.data_dir + "unaggregated_input1.tsv", "r") as f:
+            content1 = f.read()
+
+        header, body = content1.split("\n", 1)
+        columns = header.split("\t")
+        for old_name in renamed_columns:
+            self.assertIn(old_name, columns)
+        new_header = "\t".join(renamed_columns.get(col, col) for col in columns)
+        content2 = new_header + "\n" + body
+
+        self.input_file1.write(content1.encode())
+        self.input_file2.write(content2.encode())
+        self.input_file1.close()
+        self.input_file2.close()
+
+        with self.assertLogs(level="INFO") as log:
+            main(
+                self.input_file1.name,
+                self.input_file2.name,
+                list(renamed_columns.values()),
+                self.output_path,
+                self.class_type,
+            )
+
+        for old_name, new_name in renamed_columns.items():
+            self.assertIn(
+                f"INFO:root:\u2022 Renamed '{old_name}' to '{new_name}' in file 1",
+                log.output,
+            )
+        self.assertFalse(any("Column dropped" in message for message in log.output))
+        self.assertIn("INFO:root:The Unaggregated TSV files are identical.", log.output)
+
+    def test_renamed_columns_requested_by_old_name(self):
+        column = "NetMHCpanEL MT Score"
+
+        with open(self.data_dir + "unaggregated_input1.tsv", "r") as f:
+            content1 = f.read()
+
+        lines = content1.split("\n")
+        first_entry = lines[1].split("\t")
+        first_entry[lines[0].split("\t").index(column)] = "0.123456"
+        lines[1] = "\t".join(first_entry)
+        content2 = "\n".join(lines)
+
+        self.input_file1.write(content1.encode())
+        self.input_file2.write(content2.encode())
+        self.input_file1.close()
+        self.input_file2.close()
+
+        main(
+            self.input_file1.name,
+            self.input_file2.name,
+            [column],
+            self.output_path,
+            self.class_type,
+        )
+
+        with open(os.path.join(self.output_path, self.file_name), "r") as f:
+            output_json_data = json.load(f)
+
+        self.assertEqual(
+            list(output_json_data["differences"]), ["NetMHCpanEL MT Presentation Score"]
+        )

@@ -16,23 +16,33 @@ def add_line_numbers(df1, df2):
     df2["line"] = range(2, len(df2) + 2)
 
 
+COLUMN_MAPPINGS = {  # Fill in different names/formatting between versions
+    "Best Peptide": ["best peptide", "best_peptide"],
+    "Best Transcript": ["best transcript", "best_transcript"],
+    "Tier": ["tier"],
+    "AA Change": ["AA_change"],
+    "Num Passing Transcripts": ["Num_Transcript"],
+    "Num Passing Peptides": ["Num_Peptides"],
+    # Prediction score columns renamed in v7
+    "BigMHC_EL WT Presentation Score": ["BigMHC_EL WT Score"],
+    "BigMHC_EL MT Presentation Score": ["BigMHC_EL MT Score"],
+    "BigMHC_IM WT Immunogenicity Score": ["BigMHC_IM WT Score"],
+    "BigMHC_IM MT Immunogenicity Score": ["BigMHC_IM MT Score"],
+    "DeepImmuno WT Immunogenicity Score": ["DeepImmuno WT Score"],
+    "DeepImmuno MT Immunogenicity Score": ["DeepImmuno MT Score"],
+    "NetMHCpanEL WT Presentation Score": ["NetMHCpanEL WT Score"],
+    "NetMHCpanEL MT Presentation Score": ["NetMHCpanEL MT Score"],
+}
+
+
 def check_column_formatting(df1, df2):
     """
     Purpose:    Rename columns based on the mappings dictionary to make column names the same
     Modifies:   df1 and df2
     Returns:    None
     """
-    column_mappings = {  # Fill in different names/formatting between versions
-        "Best Peptide": ["best peptide", "best_peptide"],
-        "Best Transcript": ["best transcript", "best_transcript"],
-        "Tier": ["tier"],
-        "AA Change": ["AA_change"],
-        "Num Passing Transcripts": ["Num_Transcript"],
-        "Num Passing Peptides": ["Num_Peptides"],
-    }
-
     for col in df1.columns:
-        for key, value in column_mappings.items():
+        for key, value in COLUMN_MAPPINGS.items():
             if col == key:
                 break
             elif col in value:
@@ -40,13 +50,29 @@ def check_column_formatting(df1, df2):
                 df1.rename(columns={col: key}, inplace=True)
                 break
     for col in df2.columns:
-        for key, value in column_mappings.items():
+        for key, value in COLUMN_MAPPINGS.items():
             if col == key:
                 break
             elif col in value:
                 logging.info("\u2022 Renamed '%s' to '%s' in file 2", col, key)
                 df2.rename(columns={col: key}, inplace=True)
                 break
+
+
+def rename_columns_to_compare(columns_to_compare):
+    """
+    Purpose:    Apply the mappings dictionary to the requested columns so that they match the renamed dataframe columns
+    Modifies:   Nothing
+    Returns:    List of requested columns using the current column names, without duplicates
+    """
+    current_names = {
+        old_name: new_name
+        for new_name, old_names in COLUMN_MAPPINGS.items()
+        for old_name in old_names
+    }
+    return list(
+        dict.fromkeys(current_names.get(col, col) for col in columns_to_compare)
+    )
 
 
 def find_dropped_cols(df1, df2, original_columns, id_columns):
